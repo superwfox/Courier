@@ -1,157 +1,102 @@
 package sudark.courier;
 
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
-import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.persistence.PersistentDataType;
-import org.bukkit.scheduler.BukkitRunnable;
 
-import java.net.InetSocketAddress;
-import java.net.URISyntaxException;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
 
-import static org.bukkit.plugin.java.JavaPlugin.getPlugin;
-import static sudark.courier.AllowList.QQGroup;
-import static sudark.courier.Courier.get;
-import static sudark.courier.IPsensor.getRegion;
-
-public class EventListener implements Listener {
-
-    static Map<String, String> IPS = new ConcurrentHashMap<>();
-    static Set<String> bannedIP = ConcurrentHashMap.newKeySet();
-    static Set<String> Names = ConcurrentHashMap.newKeySet();
-
-    @EventHandler
-    public void onPlayerJoin(PlayerPreLoginEvent e) {
-        String address = e.getAddress().getHostAddress();
-        if (bannedIP.contains(address)) {
-            e.setResult(PlayerPreLoginEvent.Result.KICK_WHITELIST);
-            e.setKickMessage("你的IP已被封禁\n\n由于§e登录其他玩家账号");
+public final class EventListener implements Listener {
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onLogin(PlayerLoginEvent event) {
+        if (event.getResult() != PlayerLoginEvent.Result.ALLOWED) return;
+        Player player = event.getPlayer();
+        List<String> row = findPlayer(FileManager.readCSV(AllowList.file), player.getName(), player.getUniqueId());
+        if (row == null) {
+            event.disallow(PlayerLoginEvent.Result.KICK_WHITELIST,
+                    Component.text("§7请先向机器人发送 绑定 游戏名。已有记录请核对 UUID。"));
             return;
         }
-
-        String plName = e.getName();
-        UUID plUUID = e.getUniqueId();
-
-        List<List<String>> data = FileManager.readCSV(AllowList.file);
-
-        for (List<String> row : data) {
-            if (row.get(1).equals(plName)) {
-                if (!row.get(0).equals(plUUID.toString())) {
-                    row.set(0, plUUID.toString());
-                    OneBotWebsocket.sendG(plName + " |检测到你的UUID变动 已自动矫正");
-                    FileManager.writeCSV(AllowList.file, data);
-                }
-                changeLevel(plUUID, Float.parseFloat(row.get(3)));
-                return;
-            }
+        var manager = player.getServer().getPluginManager().getPlugin("PlayerSkinManager");
+        boolean online = manager != null && manager.isEnabled()
+                && player.getMetadata("PSM_ONLINE").stream()
+                .anyMatch(value -> value.getOwningPlugin() == manager && Boolean.TRUE.equals(value.value()));
+        if (!online && !AllowList.consume(row, System.nanoTime())) {
+            event.disallow(PlayerLoginEvent.Result.KICK_OTHER, Component.text("§7请先私聊机器人发任意消息，五分钟内重新登录。"));
         }
-
-        e.setResult(PlayerPreLoginEvent.Result.KICK_WHITELIST);
-        e.setKickMessage("你的游戏ID与数据库不匹\n\n请在群聊使用 “绑定” + 空格 + 游戏ID\n\nQQ群： §e§l" + QQGroup);
-    }
-
-    public static void changeLevel(UUID plUUID, float lvl) {
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                Player pl = Bukkit.getPlayer(plUUID);
-                if (pl != null) {
-                    pl.setExp(lvl - (int) lvl);
-                    pl.setLevel((int) lvl);
-                    cancel();
-                }
-            }
-        }.runTaskTimer(getPlugin(Courier.class), 10L, 10L);
-    }
-
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void checkPlayerIdentity(PlayerJoinEvent e) {
-        Player pl = e.getPlayer();
-        Bukkit.getScheduler().runTaskLater(get(), () ->
-        {
-            if (pl.hasMetadata("ONLINE")) {
-                pl.removeMetadata("ONLINE", get());
-                return;
-            }
-
-            NamespacedKey key = new NamespacedKey("sudark", "qq");
-            String qq = pl.getPersistentDataContainer().get(key, PersistentDataType.STRING);
-            if (qq == null || qq.isBlank()) {
-                System.out.println("§7无法获取玩家绑定 QQ: " + pl.getName());
-                return;
-            }
-            if (IPS.containsKey(qq)) return;
-
-            String ip = "";
-            InetSocketAddress socketAddress = pl.getAddress();
-            if (socketAddress != null && socketAddress.getAddress() != null) {
-                ip = socketAddress.getAddress().getHostAddress();
-            } else {
-                System.out.println("§7无法获取玩家 IP: " + pl.getName());
-                return;
-            }
-
-            String playerName = pl.getName();
-            if (!Names.contains(playerName) && pl.isOnline()) {
-                pl.kick(Component.text("§l现在无法进入游戏 请查看群公告\n\n只有§e离线玩家§f能看到这条消息\n\nQQ群： §e§l" + QQGroup));
-            }
-            Bukkit.getScheduler().runTaskLater(Courier.getPlugin(Courier.class), () -> IPS.remove(qq), 300 * 20L);
-            IPS.put(qq, ip);
-
-//            Bukkit.getScheduler().runTaskAsynchronously(get(), () -> {
-//                String ipMsg = playerName + "[" +  + "] ";
-//                System.out.println(ipMsg);
-//                OneBotWebsocket.sendP(qq, "您的账号 " + ipMsg + "已上线\n\n" +
-//                        "如果这不是你本人操作请发送“BAN”来封禁该IP\n5分钟后无回应将视为正常情况");
-//
-//
-//                Bukkit.getScheduler().runTask(get(), () -> {
-//                });
-//            });
-        }, 1L);
-
     }
 
     @EventHandler
-    public void onPlayerQuit(PlayerQuitEvent e) {
-
-        Player pl = e.getPlayer();
-
-        List<List<String>> data = FileManager.readCSV(AllowList.file);
-        float lvl = pl.getLevel() + pl.getExp();
-
-        for (List<String> row : data) {
-            if (row.get(0).equals(pl.getUniqueId().toString())) {
-                row.set(3, String.format("%.3f", lvl));
-                if (row.size() < 5) {
-                    row.add(pl.getTotalExperience() + "");
-                } else {
-                    row.set(4, pl.getTotalExperience() + "");
-                }
-            }
+    public void onJoin(PlayerJoinEvent event) {
+        Player player = event.getPlayer();
+        List<String> row = completeJoin(AllowList.file, player.getName(), player.getUniqueId());
+        if (row == null) {
+            player.kick(Component.text("§7白名单登记失败，请联系管理员。"));
+            return;
         }
-
-        FileManager.writeCSV(AllowList.file, data);
-
+        float level = Float.parseFloat(row.get(3));
+        player.setLevel((int) level);
+        player.setExp(level - (int) level);
     }
 
     @EventHandler
-    public void onPlayerChat(AsyncPlayerChatEvent e) throws URISyntaxException {
-        String msg = e.getMessage();
-        String pl = e.getPlayer().getName().replaceAll("\\.", "");
+    public void onQuit(PlayerQuitEvent event) {
+        Player player = event.getPlayer();
 
-        if (msg.startsWith("#")) {
-            OneBotWebsocket.sendG(" [" + pl + "]\n   " + msg.substring(1));
+        List<List<String>> rows = FileManager.readCSV(AllowList.file);
+        List<String> row = findPlayer(rows, player.getName(), player.getUniqueId());
+        if (row == null) return;
+        row.set(3, String.format(Locale.ROOT, "%.2f", player.getLevel() + player.getExp()));
+        String totalExperience = Integer.toString(player.getTotalExperience());
+        if (row.size() == 4) row.add(totalExperience);
+        else row.set(4, totalExperience);
+        FileManager.writeCSV(AllowList.file, rows);
+    }
+
+    static List<String> completeJoin(java.io.File target, String name, UUID uuid) {
+        List<List<String>> rows = FileManager.readCSV(target);
+        List<String> row = findPlayer(rows, name, uuid);
+        if (row == null) return null;
+        if (row.get(0).equals("null")) {
+            row.set(0, uuid.toString());
+            if (!FileManager.writeCSV(target, rows)) return null;
+        }
+        return row;
+    }
+
+    static List<String> findPlayer(List<List<String>> rows, String name, UUID uuid) {
+        if (rows == null) return null;
+        List<String> match = null;
+        for (List<String> row : rows) {
+            if (row.size() < 4) continue;
+            if (!row.get(1).equals(name) && !row.get(0).equals(uuid.toString())) continue;
+            boolean firstJoin = row.get(0).equals("null") && AllowList.hasUserId(row);
+            if (match != null || !row.get(1).equals(name)) return null;
+            if (!firstJoin && !row.get(0).equals(uuid.toString())) return null;
+            try {
+                float level = Float.parseFloat(row.get(3));
+                if (!Float.isFinite(level) || level < 0 || level >= Integer.MAX_VALUE) return null;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+            match = row;
+        }
+        return match;
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPlayerChat(AsyncPlayerChatEvent event) {
+        String message = event.getMessage();
+        if (message.startsWith("#") && message.length() > 1) {
+            Courier.get().sendGroup("[" + event.getPlayer().getName() + "] " + message.substring(1));
         }
     }
 }

@@ -1,123 +1,33 @@
 # Courier
 
-Minecraft Paper 1.21 插件，实现 QQ 群与游戏服务器的双向通信桥接。
+Courier 将 Paper 1.21 服务器与同机运行的 QQBotUtil 连接。插件使用 Java 21、Java-WebSocket 和 Gson，QQBotUtil 负责连接 QQ 开放平台。
 
-## 技术栈
+## 配置
 
-- Java 11 / Paper API 1.21
-- WebSocket (java-websocket) 连接 OneBot 协议
-- Maven 构建 + Shade 打包
+从 Paper 进程的环境读取以下变量。变量值由部署环境管理。
 
-## 架构设计
+| 变量 | 用途 |
+| --- | --- |
+| `COURIER_QQBOT_WS_TOKEN` | QQBotUtil 的 `ws_token`。缺失时停用 QQ 桥接。 |
 
-```
-┌─────────────────┐     WebSocket      ┌─────────────────┐
-│   QQ Bot        │◄──────────────────►│   Courier       │
-│   (OneBot)      │                    │   (Paper Plugin)│
-└─────────────────┘                    └─────────────────┘
-                                              │
-                                              ▼
-                                       ┌─────────────────┐
-                                       │   CSV 存储      │
-                                       │   (allowlist)   │
-                                       └─────────────────┘
-```
+Courier 固定连接 `ws://127.0.0.1:3001/`，每次连接后发送 `auth`，认证成功后处理事件。QQ 开放平台的 AppID 和 AppSecret 在 QQBotUtil 中配置。
 
-## 核心模块
+## 消息
 
-| 文件 | 职责 |
-|------|------|
-| `Courier.java` | 插件入口，初始化 WebSocket 连接 |
-| `OneBotWebsocket.java` | OneBot 协议实现，消息收发与指令解析 |
-| `EventListener.java` | Bukkit 事件监听，处理玩家登录/退出/聊天 |
-| `AllowList.java` | QQ-游戏ID 绑定逻辑 |
-| `FileManager.java` | CSV 文件读写工具 |
-| `IPsensor.java` | IP 归属地查询 + 异地登录踢出 |
-| `LevelManager.java` | 等级数据查询 |
-| `Picture.java` | 在线玩家列表图片生成 |
+- 收到群普通消息或 @ 事件后，Courier 在内存中登记该群并转发普通消息至 Minecraft。游戏内以 `#` 开头的聊天发送到本次运行已发现的所有群，送达受 QQ 平台权限和额度约束。重启后重新收集，尚未产生事件的群不会收到转发。
+- 群聊和私聊支持 `cf`、`查服`。私聊只返回在线人数。群内 `查服` 返回人数、玩家和 tick 状态，`cf` 先返回人数，再尝试发送在线列表 PNG。
+- 查服回复由原事件决定发回的群或私聊，使用原事件 `data.id` 作为 `msg_id`。文本使用 `msg_seq: 1`，同一事件的图片使用 `msg_seq: 2`。Courier 为 QQBotUtil 的三秒兜底预留时间，截止后跳过剩余回复。
+- 本地请求失败只记通用错误。发送请求无自动重发，QQBotUtil 的本地接收与 QQ 平台最终送达是两个阶段。
 
-## 性能设计
+## 白名单与首次登录
 
-### 事件驱动 vs 轮询
+1. 发送 `绑定 游戏名`。群内缺少身份时，Courier 通过 `askForIdentity` 请求 QQBotUtil 提醒用户。按提示完成私聊和群成员关联后，重新发送登记指令。六位数字保留给 QQBotUtil 验证码。
+2. 新记录依次保存待补 UUID（`null`）、玩家名、QQBotUtil `user_id`、等级进度、总经验和字段类型标记 `user_id`。旧记录的第三列不作为 UID。首次登记采用用户提交的名字，未独立证明 QQ 用户拥有该 Minecraft 账号。
+3. Courier 支持 `online-mode=false`。只有已启用的 PlayerSkinManager 明确判定为在线身份的玩家免私聊确认。离线身份、分类缺失、插件缺失或停用时，玩家都需用登记的 UID 私聊机器人发任意消息，五分钟内可放行一次。
+4. 首次成功加入后补写 UUID，后续要求玩家名和 UUID 精确匹配。PlayerSkinManager 已停用预登录存档迁移。UID 变化或 UUID 冲突需人工核验。旧 QQ 标记不参与准入。
 
-采用 Bukkit 事件监听机制而非定时轮询：
+旧内置 QQ 管理员、远程控制台、聊天改名、IP 封禁、退群自动撤销白名单、点赞、@ 发送、全群禁言及合并转发均已停用。首次接入前应由管理员复核现有白名单，因为 QQBotUtil README 未提供退群通知。
 
-```java
-@EventHandler
-public void onPlayerJoin(PlayerPreLoginEvent e) { ... }
-```
+## 离线验证
 
-- 玩家登录/退出时触发，无空转开销
-- 避免定时任务持续占用 CPU
-
-### WebSocket 长连接
-
-```java
-client = new OneBotWebsocket(uri);
-client.connectBlocking();
-```
-
-- 单一持久连接，避免 HTTP 轮询开销
-- 消息即时推送，延迟 < 100ms
-
-### 静态方法协作
-
-```java
-public static void sendG(String message) { ... }
-public static void sendP(String user, String message) { ... }
-```
-
-- 跨类调用无需实例化，减少对象创建
-- 内存占用更低，GC 压力更小
-
-### 数据结构选择
-
-```java
-static ConcurrentHashMap<String, String> ChangeName = new ConcurrentHashMap<>();
-static Set<String> bannedIP = new HashSet<>();
-```
-
-- `ConcurrentHashMap` 处理并发绑定请求，O(1) 查找
-- `HashSet` 存储封禁 IP，O(1) 判断
-
-## 图片生成模块
-
-`Picture.java` 实现动态玩家列表图片生成：
-
-```java
-BufferedImage image = new BufferedImage(width, baseHeight, BufferedImage.TYPE_INT_ARGB);
-Graphics2D g = image.createGraphics();
-g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-```
-
-### 设计要点
-
-- **动态宽度计算**：根据玩家数量自适应画布尺寸
-  ```java
-  int width = Math.max(600, ((players.length - 1) / 6 + 1) * 320 + 140);
-  ```
-- **内存流输出**：直接转 Base64，避免磁盘 I/O
-  ```java
-  ByteArrayOutputStream baos = new ByteArrayOutputStream();
-  ImageIO.write(image, "png", baos);
-  String base64 = Base64.getEncoder().encodeToString(baos.toByteArray());
-  ```
-- **自定义像素字体**：从资源加载 TTF，保持视觉一致性
-- **抗锯齿渲染**：`VALUE_ANTIALIAS_ON` 提升文字清晰度
-
-## 功能特性
-
-- QQ 群消息 ↔ 游戏内广播
-- QQ 绑定游戏 ID（白名单机制）
-- 异地登录检测 + IP 封禁
-- 在线玩家列表图片生成
-- 服务器状态查询（TPS/内存）
-- 管理员远程执行命令
-
-## 构建
-
-```bash
-mvn clean package
-```
-
-输出: `target/Courier-1.0-SNAPSHOT.jar`
+使用 Java 21 或更高版本及本地已有 Maven 缓存，运行 `mvn -o package`。测试仅使用合成 JSON 和白名单记录。输出为 `target/Courier-1.0.jar`。

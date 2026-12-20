@@ -1,86 +1,52 @@
 package sudark.courier;
 
-import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
-
 import java.io.File;
-import java.net.URISyntaxException;
+import java.util.HashMap;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
-import static sudark.courier.FileManager.readCSV;
+public final class AllowList {
+    static File file;
 
-public class AllowList {
+    private AllowList() {}
 
-    static String QQGroup = "";
-    static String superUser = "";
-    static File file = new File(Bukkit.getPluginManager().getPlugin("Courier").getDataFolder(), "allowlist.csv");
-    static ConcurrentHashMap<String, String> ChangeName = new ConcurrentHashMap<>();
-
-    public void checkFile() {
-        File fileFolder = Bukkit.getPluginManager().getPlugin("Courier").getDataFolder();
-        if (!fileFolder.exists()) {
-            fileFolder.mkdir();
-        }
-        if (!file.exists()) {
-            try {
-                file.createNewFile();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
+    static void initialize(Courier plugin) {
+        file = new File(plugin.getDataFolder(), "allowlist.csv");
     }
 
-    public void checkList(String qq, String name, OneBotWebsocket obw, boolean GroupMsg) throws URISyntaxException {
-        List<List<String>> data = readCSV(file);
+    private static final Map<Long, Long> approvals = new HashMap<>();
 
-        String pendingName = ChangeName.get(qq);
-
-        for (List<String> list : data) {
-            String n = list.get(1);
-            String q = list.get(2);
-
-            if (q.equals(qq)) { // 找到当前QQ
-                if (!name.equals("-1")) { // 有新名字要替换
-                    sendMsg(obw, "当前账号已被绑定\n\n   [" + n + "]", GroupMsg, qq);
-                    sendMsg(obw, "若要更换 请发送：是", GroupMsg, qq);
-                    ChangeName.put(qq, name);
-                } else if (pendingName != null) { // 确认更换
-                    for (List<String> l : data) {
-                        if (l.get(1).equals(pendingName)) {
-                            sendMsg(obw, "当前账号已被绑定\n\n   [" + l.get(2) + "]", GroupMsg, qq);
-                            return;
-                        }
-                    }
-                    sendMsg(obw, "已经删除\n[" + n + "]\n并替换为\n[" + pendingName + "]", GroupMsg, qq);
-                    Player p = Bukkit.getPlayer(n);
-                    if (p != null && p.isOnline()) {
-                        p.kick(Component.text("为了保证数据安全 自动为您退出游戏"));
-                    }
-                    list.set(1, pendingName);
-                    ChangeName.remove(qq);
-                    FileManager.writeCSV(file, data);
-                }
-                return;
-            }
-        }
-
-        // 没找到QQ记录
-        if (!name.equals("-1")) {
-            data.add(List.of("null", name, qq, "null"));
-            sendMsg(obw, " 绑定成功\n\n[" + name + "]", GroupMsg, qq);
-            FileManager.writeCSV(file, data);
-        }
+    static void approve(long uid, long now) {
+        approvals.values().removeIf(deadline -> now >= deadline);
+        approvals.put(uid, now + TimeUnit.MINUTES.toNanos(5));
     }
 
-    public static void sendMsg(OneBotWebsocket obw, String msg, boolean GroupMsg, String qq) {
-        if (GroupMsg) {
-            obw.sendG(msg);
-        } else {
-            obw.sendP(qq, msg);
-        }
+    static boolean consume(List<String> row, long now) {
+        if (!hasUserId(row)) return false;
+        Long deadline = approvals.remove(Long.valueOf(row.get(2)));
+        return deadline != null && now < deadline;
     }
 
+    static boolean hasUserId(List<String> row) {
+        return row.size() >= 6 && row.get(5).equals("user_id") && row.get(2).matches("[1-9][0-9]{0,17}");
+    }
 
+    static String register(File target, String name, long uid) {
+        if (!name.matches("[A-Za-z0-9_]{1,16}")) return "游戏名格式无效";
+        List<List<String>> rows = FileManager.readCSV(target);
+        if (rows == null) return "读取白名单失败";
+        String id = Long.toString(uid);
+        for (List<String> row : rows) {
+            if (row.size() < 4) return "白名单记录不完整";
+            if (row.get(1).equalsIgnoreCase(name)) return "该游戏名已登记";
+            if (hasUserId(row) && row.get(2).equals(id)) return "该用户已登记游戏名";
+        }
+        rows.add(List.of("null", name, id, "0", "0", "user_id"));
+        return FileManager.writeCSV(target, rows) ? "登记成功，离线玩家请在进服前私聊机器人" : "写入白名单失败";
+    }
+
+    static void reset() {
+        approvals.clear();
+    }
 }

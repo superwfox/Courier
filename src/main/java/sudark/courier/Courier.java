@@ -1,44 +1,116 @@
 package sudark.courier;
 
 import org.bukkit.Bukkit;
-import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.java_websocket.client.WebSocketClient;
 
-import java.net.URI;
-import java.net.URISyntaxException;
+import java.util.LinkedHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 public final class Courier extends JavaPlugin {
+    private record MessageKey(QQBotProtocol.Conversation conversation, String id) {}
 
-    public static WebSocketClient client;
-    public static URI uri;
+    private final LinkedHashMap<MessageKey, Long> seen = new LinkedHashMap<>();
+    private volatile QQBotConnection client;
+    private final DiscoveredGroups groups = new DiscoveredGroups();
 
-    static {
-        try {
-            uri = new URI("ws://127.0.0.1:3001");
-        } catch (URISyntaxException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    public static Plugin get() {
-        return Bukkit.getPluginManager().getPlugin("Courier");
+    public static Courier get() {
+        return getPlugin(Courier.class);
     }
 
     @Override
     public void onEnable() {
-
-        AllowList al = new AllowList();
-        al.checkFile();
+        AllowList.initialize(this);
+        String token = System.getenv("COURIER_QQBOT_WS_TOKEN");
 
         Bukkit.getPluginManager().registerEvents(new EventListener(), this);
-
-        client = new OneBotWebsocket(uri);
-        try {
-            client.connectBlocking();
-        } catch (InterruptedException e) {
-            throw new RuntimeException(e);
+        if (token == null || token.isBlank()) {
+            getLogger().warning("缺少 COURIER_QQBOT_WS_TOKEN，QQ 桥接停用");
+            return;
         }
 
+        QQBotConnection connection = new QQBotConnection(token, this::receive, getLogger());
+        client = connection;
+        connection.connect();
+        Bukkit.getScheduler().runTaskTimerAsynchronously(this, connection::maintain, 100L, 100L);
+    }
+
+    @Override
+    public void onDisable() {
+        QQBotConnection connection = client;
+        client = null;
+        if (connection != null) connection.stop();
+        seen.clear();
+        groups.clear();
+        AllowList.reset();
+    }
+
+    void sendGroup(String text) {
+        QQBotConnection connection = client;
+        if (connection != null) groups.forEach(group -> connection.sendMessage(group, null, 0, text, null));
+    }
+
+    private void receive(QQBotProtocol.Message message) {
+        long receivedAt = System.nanoTime();
+        Bukkit.getScheduler().runTask(this, () -> handle(message, receivedAt));
+    }
+
+    private void handle(QQBotProtocol.Message message, long receivedAt) {
+        QQBotConnection connection = client;
+        if (connection == null) return;
+        groups.observe(message.conversation());
+
+        long now = System.nanoTime();
+        seen.values().removeIf(time -> now - time > TimeUnit.MINUTES.toNanos(1));
+        MessageKey key = new MessageKey(message.conversation(), message.id());
+        if (seen.putIfAbsent(key, now) != null) return;
+        if (seen.size() > 4096) seen.pollFirstEntry();
+
+        String content = message.content();
+        if (!message.conversation().group() && message.senderId() != null) {
+            AllowList.approve(message.senderId(), receivedAt);
+        }
+        String command = content.strip().replaceFirst("^(?:<@!?[^>]+>\\s*)+", "");
+        if (command.startsWith("绑定 ") && !command.substring(3).strip().matches("[0-9]{6}")) {
+            if (message.senderId() != null) {
+                String result = AllowList.register(AllowList.file, command.substring(3).strip(), message.senderId());
+                connection.sendMessage(message.conversation(), message, 1, result, null);
+            } else if (message.unbound() && message.conversation().group()) {
+                connection.askForIdentity(message);
+            } else if (message.unbound()) {
+                connection.sendMessage(message.conversation(), message, 1, "请先私聊发送绑定，再到群里提交验证码。", null);
+            }
+            return;
+        }
+        if (content.equals("cf") || content.equals("查服")) {
+            if (now - receivedAt >= TimeUnit.MILLISECONDS.toNanos(2500)) return;
+            String text = "在线玩家 " + Bukkit.getOnlinePlayers().size();
+            if (message.conversation().group() && content.equals("查服")) {
+                double mspt = Bukkit.getAverageTickTime();
+                String players = Bukkit.getOnlinePlayers().stream().map(player -> player.getName())
+                        .collect(Collectors.joining(", "));
+                text += String.format("%nTPS %.1f | MSPT %.1f", Math.min(20, 1000 / mspt), mspt);
+                if (!players.isEmpty()) text += "\n" + players;
+            }
+            boolean sent = connection.sendMessage(message.conversation(), message, 1, text, null);
+            if (sent && message.conversation().group() && content.equals("cf") && !Bukkit.getOnlinePlayers().isEmpty()) {
+                String image = Picture.createPic();
+                if (image != null && System.nanoTime() - receivedAt < TimeUnit.MILLISECONDS.toNanos(2500)) {
+                    connection.sendMessage(message.conversation(), message, 2, null, image);
+                }
+            }
+            return;
+        }
+        String stripped = content.strip();
+        if (isBindingCommand(stripped) || stripped.equals("确认更换")) return;
+        if (message.conversation().group() && !stripped.isEmpty()) {
+            String plain = stripped.replaceAll("[\\p{Cntrl}§]", " ");
+            int end = plain.offsetByCodePoints(0, Math.min(25, plain.codePointCount(0, plain.length())));
+            Bukkit.broadcastMessage("§7[QQ] §f" + plain.substring(0, end) + (end < plain.length() ? "…" : ""));
+        }
+    }
+
+    static boolean isBindingCommand(String content) {
+        return content.stripLeading().replaceFirst("^(?:<@!?[^>]+>\\s*)+", "").startsWith("绑定");
     }
 }

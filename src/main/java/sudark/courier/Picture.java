@@ -12,7 +12,7 @@ import java.util.Base64;
 
 public class Picture {
 
-    public static void createPic() {
+    public static String createPic() {
 
         String title = "BEEF-OASIS";
         double mspt = Bukkit.getAverageTickTime();
@@ -81,13 +81,12 @@ public class Picture {
             // 转为 Base64 而不写入文件
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             ImageIO.write(image, "png", baos);
-            String base64 = Base64.getEncoder().encodeToString(baos.toByteArray());
-
-            // 发送 Base64 到 OneBot
-            OneBotWebsocket.sendD(base64);
+            if (baos.size() > 8 * 1024 * 1024) return null;
+            return Base64.getEncoder().encodeToString(baos.toByteArray());
 
         } catch (Exception e) {
-            e.printStackTrace();
+            Courier.get().getLogger().warning("无法生成在线玩家图片");
+            return null;
         }
     }
 
