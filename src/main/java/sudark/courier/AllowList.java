@@ -24,10 +24,27 @@ public final class AllowList {
         }
     }
 
+    private static final Map<String, String> names = new HashMap<>();
+
+    static String senderName(Long uid) {
+        return uid == null ? "QQ" : names.getOrDefault(uid.toString(), "QQ");
+    }
+
+    private static void indexNames(List<List<String>> rows) {
+        names.clear();
+        if (rows == null) return;
+        for (var row : rows) {
+            if (!hasUserId(row)) continue;
+            String name = row.get(1);
+            names.merge(row.get(2), name.matches("[A-Za-z0-9_]{1,16}") ? name : "QQ", (a, b) -> "QQ");
+        }
+    }
+
     private AllowList() {}
 
     static void initialize(Courier plugin) {
         file = new File(plugin.getDataFolder(), "allowlist.csv");
+        indexNames(FileManager.readCSV(file));
         operators = new File(plugin.getDataFolder(), "op.txt");
         try {
             Files.createDirectories(plugin.getDataFolder().toPath());
@@ -83,15 +100,19 @@ public final class AllowList {
             }
             own.set(1, name);
             if (!FileManager.writeCSV(target, rows)) return "写入白名单失败";
+            if (target.equals(file)) indexNames(rows);
             approvals.remove(uid);
             return name.isEmpty() ? "已清除游戏名，保留角色记录" : registered;
         }
         if (name.isEmpty()) return "尚未登记游戏名";
         rows.add(List.of("null", name, id, "0", "0", "user_id"));
-        return FileManager.writeCSV(target, rows) ? registered : "写入白名单失败";
+        if (!FileManager.writeCSV(target, rows)) return "写入白名单失败";
+        if (target.equals(file)) indexNames(rows);
+        return registered;
     }
 
     static void reset() {
         approvals.clear();
+        names.clear();
     }
 }

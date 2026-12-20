@@ -1,11 +1,14 @@
 package sudark.courier;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.LinkedHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
+import java.util.Locale;
 
 public final class Courier extends JavaPlugin {
     private record MessageKey(QQBotProtocol.Conversation conversation, String id) {}
@@ -94,21 +97,18 @@ public final class Courier extends JavaPlugin {
         if (command.equals("cf") || command.equals("查服")) {
             // Only exact, unprefixed queries have the gateway's three-second fallback.
             if (content.equals(command) && now - receivedAt >= TimeUnit.MILLISECONDS.toNanos(2500)) return;
-            String text = "在线玩家 " + Bukkit.getOnlinePlayers().size();
-            if (message.conversation().group() && command.equals("查服")) {
-                double mspt = Bukkit.getAverageTickTime();
-                String players = Bukkit.getOnlinePlayers().stream().map(player -> player.getName())
-                        .collect(Collectors.joining(", "));
-                text += String.format("%nTPS %.1f | MSPT %.1f", Math.min(20, 1000 / mspt), mspt);
-                if (!players.isEmpty()) text += "\n" + players;
+            int count = Bukkit.getOnlinePlayers().size();
+            if (command.equals("查服")) {
+                connection.replyMarkdown(message, serverStatusMarkdown(count));
+                return;
             }
-            boolean sent = connection.sendMessage(message.conversation(), message, 1, text, null);
-            if (sent && message.conversation().group() && command.equals("cf") && !Bukkit.getOnlinePlayers().isEmpty()) {
+            if (count > 0) {
                 String image = Picture.createPic();
-                if (image != null && System.nanoTime() - receivedAt < TimeUnit.MILLISECONDS.toNanos(2500)) {
-                    connection.sendMessage(message.conversation(), message, 2, null, image);
-                }
+                if (content.equals(command) && System.nanoTime() - receivedAt >= TimeUnit.MILLISECONDS.toNanos(2500)) return;
+                if (image != null && connection.sendMessage(message.conversation(), message, 1, null, image)) return;
             }
+            String text = count == 0 ? "服里没人" : "在线玩家 " + count;
+            connection.sendMessage(message.conversation(), message, 1, text, null);
             return;
         }
         String stripped = content.strip();
@@ -126,8 +126,26 @@ public final class Courier extends JavaPlugin {
         if (message.conversation().group() && !stripped.isEmpty()) {
             String plain = stripped.replaceAll("[\\p{Cntrl}§]", " ");
             int end = plain.offsetByCodePoints(0, Math.min(25, plain.codePointCount(0, plain.length())));
-            Bukkit.broadcastMessage("§7[QQ] §f" + plain.substring(0, end) + (end < plain.length() ? "…" : ""));
+            String sender = AllowList.senderName(message.senderId());
+            String identity = message.senderId() == null ? sender : sender + "(" + message.senderId() + ")";
+            String body = plain.substring(0, end) + (end < plain.length() ? "…" : "");
+            Bukkit.broadcast(Component.text("[", NamedTextColor.WHITE)
+                    .append(Component.text(sender, NamedTextColor.YELLOW))
+                    .append(Component.text("] " + body))
+                    .hoverEvent(HoverEvent.showText(Component.text("该消息由 QQ 群中  " + identity + " 发送"))));
         }
+    }
+
+    private static String serverStatusMarkdown(int count) {
+        double mspt = Bukkit.getAverageTickTime();
+        StringBuilder status = new StringBuilder(String.format(Locale.ROOT,
+                "# 服务器状态\n在线人数 **%d**\nTPS **%.1f** | MSPT **%.1f**\n\n## 在线玩家",
+                count, Math.min(20, 1000 / mspt), mspt));
+        if (count == 0) status.append("\n服里没人");
+        for (var player : Bukkit.getOnlinePlayers()) {
+            status.append("\n- ").append(player.getName().replace("_", "\\_"));
+        }
+        return status.toString();
     }
 
     static boolean isBindingCommand(String content) {

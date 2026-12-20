@@ -53,6 +53,12 @@ final class QQBotConnection extends WebSocketClient {
         }
     }
 
+    boolean replyMarkdown(QQBotProtocol.Message reply, String content) {
+        JsonObject frame = QQBotProtocol.send(UUID.randomUUID().toString(), reply.conversation(), reply, 1, content, null);
+        frame.addProperty("type", "markdown");
+        return submit(frame);
+    }
+
     boolean sendMessage(QQBotProtocol.Conversation target, QQBotProtocol.Message reply,
                         int sequence, String text, String image) {
         return submit(QQBotProtocol.send(UUID.randomUUID().toString(), target, reply, sequence, text, image));
