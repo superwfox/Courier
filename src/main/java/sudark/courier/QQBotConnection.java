@@ -13,20 +13,15 @@ import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 final class QQBotConnection extends WebSocketClient {
-    private final String token;
     private final Consumer<QQBotProtocol.Message> messages;
     private final Logger logger;
     private final Map<String, Long> pending = new ConcurrentHashMap<>();
-    private volatile String authId;
     private volatile long retryAt;
     private volatile int retryDelaySeconds = 5;
-    private volatile boolean authenticated;
     private volatile boolean stopped;
-    private volatile long openedAt;
 
-    QQBotConnection(String token, Consumer<QQBotProtocol.Message> messages, Logger logger) {
+    QQBotConnection(Consumer<QQBotProtocol.Message> messages, Logger logger) {
         super(URI.create("ws://127.0.0.1:3001/"));
-        this.token = token;
         this.messages = messages;
         this.logger = logger;
     }
@@ -37,38 +32,20 @@ final class QQBotConnection extends WebSocketClient {
             close();
             return;
         }
-        authenticated = false;
-        openedAt = System.nanoTime();
-        authId = UUID.randomUUID().toString();
-        send(QQBotProtocol.auth(authId, token).toString());
+        retryDelaySeconds = 5;
+        logger.info("QQBotUtil WebSocket 连接成功");
     }
 
     @Override
     public void onMessage(String text) {
         if (stopped) return;
         JsonObject frame = QQBotProtocol.parse(text);
-        String id = QQBotProtocol.string(frame, "id");
         if (!QQBotProtocol.string(frame, "event").isEmpty()) {
-            if (authenticated) {
-                QQBotProtocol.Message message = QQBotProtocol.message(frame);
-                if (message != null) messages.accept(message);
-            }
+            QQBotProtocol.Message message = QQBotProtocol.message(frame);
+            if (message != null) messages.accept(message);
             return;
         }
-        if (!authenticated) {
-            if (!id.equals(authId)) return;
-            if (QQBotProtocol.isTrue(frame, "ok")) {
-                retryDelaySeconds = 5;
-                authenticated = true;
-                if (!QQBotProtocol.isTrue(frame, "online")) {
-                    logger.info("QQBotUtil 已认证，QQ 网关在认证时未在线");
-                }
-            } else {
-                logger.warning("QQBotUtil 认证失败");
-                close();
-            }
-            return;
-        }
+        String id = QQBotProtocol.string(frame, "id");
         if (pending.remove(id) != null && !QQBotProtocol.isTrue(frame, "ok")) {
             logger.warning("QQBotUtil 发送请求失败，request id=" + id);
         }
@@ -84,7 +61,7 @@ final class QQBotConnection extends WebSocketClient {
     }
 
     private boolean submit(JsonObject frame) {
-        if (stopped || !authenticated || !isOpen() || pending.size() >= 256) return false;
+        if (stopped || !isOpen() || pending.size() >= 256) return false;
         String id = QQBotProtocol.string(frame, "id");
         pending.put(id, System.nanoTime());
         try {
@@ -110,8 +87,6 @@ final class QQBotConnection extends WebSocketClient {
             retryAt = now + TimeUnit.SECONDS.toNanos(retryDelaySeconds);
             retryDelaySeconds = Math.min(60, retryDelaySeconds * 2);
             reconnect();
-        } else if (isOpen() && !authenticated && now - openedAt >= TimeUnit.SECONDS.toNanos(10)) {
-            close();
         }
     }
 
@@ -122,7 +97,6 @@ final class QQBotConnection extends WebSocketClient {
 
     @Override
     public void onClose(int code, String reason, boolean remote) {
-        authenticated = false;
         retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(retryDelaySeconds);
         if (!pending.isEmpty()) {
             pending.clear();

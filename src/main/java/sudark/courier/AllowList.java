@@ -1,6 +1,10 @@
 package sudark.courier;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.UUID;
+import org.bukkit.Bukkit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,10 +13,28 @@ import java.util.concurrent.TimeUnit;
 public final class AllowList {
     static File file;
 
+    private static File operators;
+
+    static boolean operator(long uid) {
+        try {
+            return Files.readAllLines(operators.toPath()).stream().map(String::strip)
+                    .anyMatch(Long.toString(uid)::equals);
+        } catch (IOException failure) {
+            return false;
+        }
+    }
+
     private AllowList() {}
 
     static void initialize(Courier plugin) {
         file = new File(plugin.getDataFolder(), "allowlist.csv");
+        operators = new File(plugin.getDataFolder(), "op.txt");
+        try {
+            Files.createDirectories(plugin.getDataFolder().toPath());
+            if (Files.notExists(operators.toPath())) Files.createFile(operators.toPath());
+        } catch (IOException failure) {
+            plugin.getLogger().warning("无法创建 op.txt，管理员代绑需要此文件");
+        }
     }
 
     private static final Map<Long, Long> approvals = new HashMap<>();
@@ -33,17 +55,39 @@ public final class AllowList {
     }
 
     static String register(File target, String name, long uid) {
-        if (!name.matches("[A-Za-z0-9_]{1,16}")) return "游戏名格式无效";
+        return change(target, name, uid, false);
+    }
+
+    static String change(File target, String name, long uid, boolean admin) {
+        if (!name.isEmpty() && !name.matches("[A-Za-z0-9_]{1,16}")) return "游戏名格式无效";
         List<List<String>> rows = FileManager.readCSV(target);
         if (rows == null) return "读取白名单失败";
         String id = Long.toString(uid);
+        List<String> own = null;
         for (List<String> row : rows) {
             if (row.size() < 4) return "白名单记录不完整";
-            if (row.get(1).equalsIgnoreCase(name)) return "该游戏名已登记";
-            if (hasUserId(row) && row.get(2).equals(id)) return "该用户已登记游戏名";
+            if (hasUserId(row) && row.get(2).equals(id)) {
+                if (own != null) return "用户记录重复，请联系管理员";
+                own = row;
+            } else if (!name.isEmpty() && row.get(1).equalsIgnoreCase(name)) return "该游戏名已登记";
         }
+        if (own != null) {
+            if (!admin && !name.isEmpty() && !own.get(1).isEmpty()) return "已有登记，请先在群内发送绑定清名";
+            if (target.equals(file) && !own.get(0).equals("null")) {
+                try {
+                    if (Bukkit.getPlayer(UUID.fromString(own.get(0))) != null) return "请先退出游戏";
+                } catch (IllegalArgumentException invalid) {
+                    return "原 UUID 异常，请联系管理员";
+                }
+            }
+            own.set(1, name);
+            if (!FileManager.writeCSV(target, rows)) return "写入白名单失败";
+            approvals.remove(uid);
+            return name.isEmpty() ? "已清除游戏名，保留角色记录" : "游戏名已登记，离线玩家请重新确认登录";
+        }
+        if (name.isEmpty()) return "尚未登记游戏名";
         rows.add(List.of("null", name, id, "0", "0", "user_id"));
-        return FileManager.writeCSV(target, rows) ? "登记成功，离线玩家请在进服前私聊机器人" : "写入白名单失败";
+        return FileManager.writeCSV(target, rows) ? "登记成功，离线玩家请在进服前五分钟内私聊或在群内 @机器人" : "写入白名单失败";
     }
 
     static void reset() {

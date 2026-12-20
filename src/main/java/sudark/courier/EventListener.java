@@ -19,7 +19,10 @@ public final class EventListener implements Listener {
     public void onLogin(PlayerLoginEvent event) {
         if (event.getResult() != PlayerLoginEvent.Result.ALLOWED) return;
         Player player = event.getPlayer();
-        List<String> row = findPlayer(FileManager.readCSV(AllowList.file), player.getName(), player.getUniqueId());
+        var rows = FileManager.readCSV(AllowList.file);
+        List<String> row = findPlayer(rows, player.getName(), player.getUniqueId());
+        boolean migration = row == null;
+        if (migration && rows != null) row = migrationCandidate(player, rows);
         if (row == null) {
             event.disallow(PlayerLoginEvent.Result.KICK_WHITELIST,
                     Component.text("§7请先向机器人发送 绑定 游戏名。已有记录请核对 UUID。"));
@@ -30,8 +33,52 @@ public final class EventListener implements Listener {
                 && player.getMetadata("PSM_ONLINE").stream()
                 .anyMatch(value -> value.getOwningPlugin() == manager && Boolean.TRUE.equals(value.value()));
         if (!online && !AllowList.consume(row, System.nanoTime())) {
-            event.disallow(PlayerLoginEvent.Result.KICK_OTHER, Component.text("§7请先私聊机器人发任意消息，五分钟内重新登录。"));
+            event.disallow(PlayerLoginEvent.Result.KICK_OTHER, Component.text("§7请私聊机器人或在群内 @机器人，五分钟内重新登录。"));
+            return;
         }
+        if (migration) migrate(event, rows, row);
+    }
+
+    private List<String> migrationCandidate(Player player, List<List<String>> rows) {
+        List<String> match = null;
+        for (var row : rows) {
+            if (row.size() < 4 || row.get(0).equals(player.getUniqueId().toString())) return null;
+            if (!row.get(1).equalsIgnoreCase(player.getName())) continue;
+            if (match != null || !row.get(1).equals(player.getName()) || !AllowList.hasUserId(row)) return null;
+            match = row;
+        }
+        if (match == null || match.get(0).equals("null")) return null;
+        String uid = match.get(2);
+        if (rows.stream().filter(r -> AllowList.hasUserId(r) && uid.equals(r.get(2))).count() != 1) return null;
+        UUID oldId;
+        try {
+            oldId = UUID.fromString(match.get(0));
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        if (findPlayer(rows, player.getName(), oldId) != match) return null;
+        return match;
+    }
+
+    private void migrate(PlayerLoginEvent event, List<List<String>> rows, List<String> match) {
+        Player player = event.getPlayer();
+        UUID oldId = UUID.fromString(match.get(0));
+        String uid = match.get(2);
+        var manager = player.getServer().getPluginManager().getPlugin("PlayerSkinManager");
+        if (manager != null && manager.isEnabled()) {
+            try {
+                // Keep the two plugins independently installable.
+                var migrate = manager.getClass().getMethod("migratePlayerData", Player.class, String.class,
+                        UUID.class, java.util.function.BooleanSupplier.class);
+                match.set(0, player.getUniqueId().toString());
+                java.util.function.BooleanSupplier commit = () -> FileManager.writeCSV(AllowList.file, rows);
+                if (Boolean.TRUE.equals(migrate.invoke(manager, player, uid, oldId, commit))) return;
+            } catch (ReflectiveOperationException failure) {
+                Courier.get().getLogger().log(java.util.logging.Level.SEVERE, "无法调用存档迁移", failure);
+            }
+        }
+        event.disallow(PlayerLoginEvent.Result.KICK_OTHER,
+                Component.text("§7迁移未完成，请联系管理员检查旧存档、目标文件和 PlayerSkinManager。"));
     }
 
     @EventHandler

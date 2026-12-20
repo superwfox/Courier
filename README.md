@@ -4,13 +4,9 @@ Courier 将 Paper 1.21 服务器与同机运行的 QQBotUtil 连接。插件使�
 
 ## 配置
 
-从 Paper 进程的环境读取以下变量。变量值由部署环境管理。
+在同一台机器上运行 Courier 和 QQBotUtil。将 QQBotUtil 的 `ws_token` 设置为 `""`，并仅监听 `127.0.0.1:3001`，避免将免鉴权服务暴露到网络。QQ 开放平台的 AppID 和 AppSecret 在 QQBotUtil 中配置。
 
-| 变量 | 用途 |
-| --- | --- |
-| `COURIER_QQBOT_WS_TOKEN` | QQBotUtil 的 `ws_token`。缺失时停用 QQ 桥接。 |
-
-Courier 固定连接 `ws://127.0.0.1:3001/`，每次连接后发送 `auth`，认证成功后处理事件。QQ 开放平台的 AppID 和 AppSecret 在 QQBotUtil 中配置。
+Courier 固定连接 `ws://127.0.0.1:3001/`，无需配置令牌。连接成功后立即记录日志并收发消息，断线后自动退避重连。
 
 ## 消息
 
@@ -21,13 +17,20 @@ Courier 固定连接 `ws://127.0.0.1:3001/`，每次连接后发送 `auth`，认
 
 ## 白名单与首次登录
 
-1. 发送 `绑定 游戏名`。群内缺少身份时，Courier 通过 `askForIdentity` 请求 QQBotUtil 提醒用户。按提示完成私聊和群成员关联后，重新发送登记指令。六位数字保留给 QQBotUtil 验证码。
+1. 发送 `绑定 游戏名`。群内可直接登记，私聊登记需要先关联群身份。群内单发“绑定”清除游戏名，私聊单发“绑定”仍然取码。六位数字保留给 QQBotUtil 验证码。
 2. 新记录依次保存待补 UUID（`null`）、玩家名、QQBotUtil `user_id`、等级进度、总经验和字段类型标记 `user_id`。旧记录的第三列不作为 UID。首次登记采用用户提交的名字，未独立证明 QQ 用户拥有该 Minecraft 账号。
-3. Courier 支持 `online-mode=false`。只有已启用的 PlayerSkinManager 明确判定为在线身份的玩家免私聊确认。离线身份、分类缺失、插件缺失或停用时，玩家都需用登记的 UID 私聊机器人发任意消息，五分钟内可放行一次。
-4. 首次成功加入后补写 UUID，后续要求玩家名和 UUID 精确匹配。PlayerSkinManager 已停用预登录存档迁移。UID 变化或 UUID 冲突需人工核验。旧 QQ 标记不参与准入。
+3. Courier 支持 `online-mode=false`。只有已启用的 PlayerSkinManager 明确判定为在线身份的玩家免登录确认。离线身份、分类缺失、插件缺失或停用时，玩家都需用登记的 UID 私聊机器人发任意消息或在群内 @机器人（GROUP_AT_MESSAGE_CREATE），五分钟内可放行一次。
+4. 首次成功加入后补写 UUID，后续要求玩家名和 UUID 精确匹配。改名导致 UUID 改变时执行下述迁移。UID 变化或 UUID 冲突需人工核验。旧 QQ 标记不参与准入。
 
 旧内置 QQ 管理员、远程控制台、聊天改名、IP 封禁、退群自动撤销白名单、点赞、@ 发送、全群禁言及合并转发均已停用。首次接入前应由管理员复核现有白名单，因为 QQBotUtil README 未提供退群通知。
 
 ## 离线验证
 
 使用 Java 21 或更高版本及本地已有 Maven 缓存，运行 `mvn -o package`。测试仅使用合成 JSON 和白名单记录。输出为 `target/Courier-1.0.jar`。
+
+## 改名与管理员代绑
+
+- 启动时在 allowlist.csv 旁创建 op.txt。每行一个数字 user_id，修改后下次代操作生效。管理员在群里发送「@成员 绑定」清名或「@成员 绑定 游戏名」直接代改。需要新版 QQBotUtil 提供明确的目标 UID，目标需已在本群发言。
+- 玩家先退出游戏，在群里发送「绑定」，再发送「绑定 新游戏名」。清名和重绑只修改名称，保留 UID、旧 UUID 与经验。操作后先前的登录确认失效。
+- 私聊和群内 @机器人只用于通用进服验证。PlayerSkinManager 明确判定为正版的玩家全程免确认。通过进服验证后，UUID 变化时按 UID 和存档条件迁移，不再检查或消费放行。
+- 需同时更新 PlayerSkinManager。仅迁移主世界 playerdata 下的 UUID.dat，不迁移统计、进度或其他插件文件。源文件缺失、目标已存在、旧角色在线、UID 冲突时拒绝迁移。文件改名成功后更新白名单 UUID，写表失败尝试回滚。异常停机时需核对两处文件，升级前备份。

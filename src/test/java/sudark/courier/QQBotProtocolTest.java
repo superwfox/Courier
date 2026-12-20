@@ -1,20 +1,29 @@
 package sudark.courier;
 
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class QQBotProtocolTest {
     @Test
-    void createsAuthenticationFrame() {
-        JsonObject auth = QQBotProtocol.auth("auth-request", "synthetic-token");
-        assertEquals("auth", auth.get("action").getAsString());
-        assertEquals("auth-request", auth.get("id").getAsString());
-        assertEquals("synthetic-token", auth.get("token").getAsString());
+    void acceptsFirstEventImmediatelyAfterOpen() {
+        var received = new ArrayList<QQBotProtocol.Message>();
+        var connection = new QQBotConnection(received::add, Logger.getAnonymousLogger());
+        assertEquals("ws://127.0.0.1:3001/", connection.getURI().toString());
+
+        connection.onOpen(null);
+        connection.onMessage("""
+                {"event":"GROUP_MESSAGE_CREATE","data":{"id":"first","group_openid":"group-A",
+                 "author":{"member_openid":"member-A"},"content":"cf"}}
+                """);
+
+        assertEquals(1, received.size());
+        assertEquals("cf", received.get(0).content());
     }
 
     @Test

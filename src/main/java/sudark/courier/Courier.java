@@ -21,15 +21,9 @@ public final class Courier extends JavaPlugin {
     @Override
     public void onEnable() {
         AllowList.initialize(this);
-        String token = System.getenv("COURIER_QQBOT_WS_TOKEN");
-
         Bukkit.getPluginManager().registerEvents(new EventListener(), this);
-        if (token == null || token.isBlank()) {
-            getLogger().warning("缺少 COURIER_QQBOT_WS_TOKEN，QQ 桥接停用");
-            return;
-        }
 
-        QQBotConnection connection = new QQBotConnection(token, this::receive, getLogger());
+        QQBotConnection connection = new QQBotConnection(this::receive, getLogger());
         client = connection;
         connection.connect();
         Bukkit.getScheduler().runTaskTimerAsynchronously(this, connection::maintain, 100L, 100L);
@@ -67,16 +61,31 @@ public final class Courier extends JavaPlugin {
         if (seen.size() > 4096) seen.pollFirstEntry();
 
         String content = message.content();
-        if (!message.conversation().group() && message.senderId() != null) {
+        if ((!message.conversation().group() || message.groupAt()) && message.senderId() != null) {
             AllowList.approve(message.senderId(), receivedAt);
         }
         String command = content.strip().replaceFirst("^(?:<@!?[^>]+>\\s*)+", "");
+        if (message.conversation().group() && (command.equals("绑定") || command.startsWith("绑定 "))) {
+            String name = command.substring(2).strip();
+            if (name.matches("[0-9]{6}") || message.senderId() == null) return;
+            boolean delegated = message.mentionedId() != null;
+            String result;
+            if (message.unresolvedMention() || (!delegated && content.strip().startsWith("<@") && !message.groupAt())) {
+                result = "无法确认目标，请只 @一名群成员";
+            } else if (delegated && !AllowList.operator(message.senderId())) {
+                result = "仅管理员可代为绑定";
+            } else {
+                long uid = delegated ? message.mentionedId() : message.senderId();
+                result = AllowList.change(AllowList.file, name, uid, delegated);
+            }
+            connection.sendMessage(message.conversation(), message, 1, result, null);
+            return;
+        }
         if (command.startsWith("绑定 ") && !command.substring(3).strip().matches("[0-9]{6}")) {
             if (message.senderId() != null) {
                 String result = AllowList.register(AllowList.file, command.substring(3).strip(), message.senderId());
                 connection.sendMessage(message.conversation(), message, 1, result, null);
-            } else if (message.unbound() && message.conversation().group()) {
-                connection.askForIdentity(message);
+
             } else if (message.unbound()) {
                 connection.sendMessage(message.conversation(), message, 1, "请先私聊发送绑定，再到群里提交验证码。", null);
             }

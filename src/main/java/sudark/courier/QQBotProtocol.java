@@ -27,7 +27,8 @@ final class QQBotProtocol {
         }
     }
 
-    record Message(Conversation conversation, String id, String content, Long senderId, boolean unbound) {}
+    record Message(Conversation conversation, String id, String content, Long senderId, boolean unbound, boolean groupAt,
+                   Long mentionedId, boolean unresolvedMention) {}
 
     static JsonObject askForIdentity(String id, Message message) {
         if (!message.conversation().group() || !message.unbound()) throw new IllegalArgumentException();
@@ -45,12 +46,6 @@ final class QQBotProtocol {
         JsonObject frame = new JsonObject();
         frame.addProperty("id", id);
         frame.addProperty("action", action);
-        return frame;
-    }
-
-    static JsonObject auth(String id, String token) {
-        JsonObject frame = request(id, "auth");
-        frame.addProperty("token", token);
         return frame;
     }
 
@@ -121,7 +116,9 @@ final class QQBotProtocol {
         boolean error = frame.has("binding_error") && !frame.get("binding_error").isJsonNull();
         JsonElement uid = frame.get("user_id");
         return new Message(conversation, id, string(data, "content"), error ? null : userId(uid),
-                !error && uid != null && uid.isJsonNull());
+                !error && uid != null && uid.isJsonNull(), event.equals("GROUP_AT_MESSAGE_CREATE"),
+                group ? userId(frame.get("mentioned_user_id")) : null,
+                group && isTrue(frame, "unresolved_mention"));
     }
 
     private static Long userId(JsonElement value) {
