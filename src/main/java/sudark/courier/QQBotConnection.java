@@ -47,7 +47,9 @@ final class QQBotConnection extends WebSocketClient {
         }
         String id = QQBotProtocol.string(frame, "id");
         if (pending.remove(id) != null && !QQBotProtocol.isTrue(frame, "ok")) {
-            logger.warning("QQBotUtil 发送请求失败，request id=" + id);
+            String error = QQBotProtocol.string(frame, "error");
+            var code = java.util.regex.Pattern.compile("^QQ HTTP [0-9]+ code=-?[0-9]+").matcher(error);
+            logger.warning("QQBotUtil 发送请求失败，request id=" + id + (code.find() ? "，" + code.group() : ""));
         }
     }
 
@@ -61,15 +63,19 @@ final class QQBotConnection extends WebSocketClient {
     }
 
     private boolean submit(JsonObject frame) {
-        if (stopped || !isOpen() || pending.size() >= 256) return false;
         String id = QQBotProtocol.string(frame, "id");
+        if (stopped || !isOpen() || pending.size() >= 256) {
+            logger.warning("QQBotUtil 请求未发送，" + (stopped || !isOpen() ? "连接不可用" : "等待队列已满")
+                    + "，request id=" + id);
+            return false;
+        }
         pending.put(id, System.nanoTime());
         try {
             send(frame.toString());
             return true;
         } catch (RuntimeException ignored) {
             pending.remove(id);
-            logger.warning("QQBotUtil 无法发送请求");
+            logger.warning("QQBotUtil 无法发送请求，request id=" + id);
             return false;
         }
     }

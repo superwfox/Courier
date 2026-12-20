@@ -65,12 +65,22 @@ public final class Courier extends JavaPlugin {
             AllowList.approve(message.senderId(), receivedAt);
         }
         String command = content.strip().replaceFirst("^(?:<@!?[^>]+>\\s*)+", "");
-        if (message.conversation().group() && (command.equals("绑定") || command.startsWith("绑定 "))) {
+        boolean group = message.conversation().group();
+        if (isBindingCommand(command)) {
             String name = command.substring(2).strip();
-            if (name.matches("[0-9]{6}") || message.senderId() == null) return;
+            if (!group && command.equals("绑定")) return; // QQBotUtil issues the code.
+            if (group && command.matches("绑定\\s+[0-9]{6}")
+                    && (content.strip().startsWith("绑定") || (message.groupAt()
+                    && content.strip().matches("<@!?[A-Za-z0-9_-]+>\\s*绑定\\s+[0-9]{6}")))) return;
             boolean delegated = message.mentionedId() != null;
             String result;
-            if (message.unresolvedMention() || (!delegated && content.strip().startsWith("<@") && !message.groupAt())) {
+            if (!command.equals("绑定") && !Character.isWhitespace(command.charAt(2))) {
+                result = "请发送 绑定 游戏名，名称前需留空格";
+            } else if (name.matches("[0-9]{6}")) {
+                result = "请在群内发送 绑定 六位码";
+            } else if (message.senderId() == null) {
+                result = group ? "无法识别群身份，请稍后重试" : "请先私聊发送绑定，再到群里提交验证码。";
+            } else if (message.unresolvedMention() || (group && !delegated && content.strip().startsWith("<@") && !message.groupAt())) {
                 result = "无法确认目标，请只 @一名群成员";
             } else if (delegated && !AllowList.operator(message.senderId())) {
                 result = "仅管理员可代为绑定";
@@ -81,20 +91,11 @@ public final class Courier extends JavaPlugin {
             connection.sendMessage(message.conversation(), message, 1, result, null);
             return;
         }
-        if (command.startsWith("绑定 ") && !command.substring(3).strip().matches("[0-9]{6}")) {
-            if (message.senderId() != null) {
-                String result = AllowList.register(AllowList.file, command.substring(3).strip(), message.senderId());
-                connection.sendMessage(message.conversation(), message, 1, result, null);
-
-            } else if (message.unbound()) {
-                connection.sendMessage(message.conversation(), message, 1, "请先私聊发送绑定，再到群里提交验证码。", null);
-            }
-            return;
-        }
-        if (content.equals("cf") || content.equals("查服")) {
-            if (now - receivedAt >= TimeUnit.MILLISECONDS.toNanos(2500)) return;
+        if (command.equals("cf") || command.equals("查服")) {
+            // Only exact, unprefixed queries have the gateway's three-second fallback.
+            if (content.equals(command) && now - receivedAt >= TimeUnit.MILLISECONDS.toNanos(2500)) return;
             String text = "在线玩家 " + Bukkit.getOnlinePlayers().size();
-            if (message.conversation().group() && content.equals("查服")) {
+            if (message.conversation().group() && command.equals("查服")) {
                 double mspt = Bukkit.getAverageTickTime();
                 String players = Bukkit.getOnlinePlayers().stream().map(player -> player.getName())
                         .collect(Collectors.joining(", "));
@@ -102,7 +103,7 @@ public final class Courier extends JavaPlugin {
                 if (!players.isEmpty()) text += "\n" + players;
             }
             boolean sent = connection.sendMessage(message.conversation(), message, 1, text, null);
-            if (sent && message.conversation().group() && content.equals("cf") && !Bukkit.getOnlinePlayers().isEmpty()) {
+            if (sent && message.conversation().group() && command.equals("cf") && !Bukkit.getOnlinePlayers().isEmpty()) {
                 String image = Picture.createPic();
                 if (image != null && System.nanoTime() - receivedAt < TimeUnit.MILLISECONDS.toNanos(2500)) {
                     connection.sendMessage(message.conversation(), message, 2, null, image);
@@ -111,7 +112,17 @@ public final class Courier extends JavaPlugin {
             return;
         }
         String stripped = content.strip();
-        if (isBindingCommand(stripped) || stripped.equals("确认更换")) return;
+        if (command.equals("确认更换")) {
+            connection.sendMessage(message.conversation(), message, 1, "请在群内单发绑定清名，再发送 绑定 新游戏名", null);
+            return;
+        }
+        if (!group || message.groupAt()) {
+            String result = message.senderId() == null
+                    ? (group ? "无法识别群身份，请稍后重试" : "请私聊发送绑定，再到群里提交验证码。")
+                    : "已放行，五分钟内可登录一次";
+            // Leave sequences 1 and 2 for business replies and the first private binding code.
+            connection.sendMessage(message.conversation(), message, 3, result, null);
+        }
         if (message.conversation().group() && !stripped.isEmpty()) {
             String plain = stripped.replaceAll("[\\p{Cntrl}§]", " ");
             int end = plain.offsetByCodePoints(0, Math.min(25, plain.codePointCount(0, plain.length())));

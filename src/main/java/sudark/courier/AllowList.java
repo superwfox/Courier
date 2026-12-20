@@ -63,6 +63,7 @@ public final class AllowList {
         List<List<String>> rows = FileManager.readCSV(target);
         if (rows == null) return "读取白名单失败";
         String id = Long.toString(uid);
+        String registered = "已登记为[" + name + "](" + id + ")";
         List<String> own = null;
         for (List<String> row : rows) {
             if (row.size() < 4) return "白名单记录不完整";
@@ -83,11 +84,11 @@ public final class AllowList {
             own.set(1, name);
             if (!FileManager.writeCSV(target, rows)) return "写入白名单失败";
             approvals.remove(uid);
-            return name.isEmpty() ? "已清除游戏名，保留角色记录" : "游戏名已登记，离线玩家请重新确认登录";
+            return name.isEmpty() ? "已清除游戏名，保留角色记录" : registered;
         }
         if (name.isEmpty()) return "尚未登记游戏名";
         rows.add(List.of("null", name, id, "0", "0", "user_id"));
-        return FileManager.writeCSV(target, rows) ? "登记成功，离线玩家请在进服前五分钟内私聊或在群内 @机器人" : "写入白名单失败";
+        return FileManager.writeCSV(target, rows) ? registered : "写入白名单失败";
     }
 
     static void reset() {
